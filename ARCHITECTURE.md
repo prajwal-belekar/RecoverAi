@@ -5,7 +5,7 @@
 ### 1.1. Full-Stack Architecture
 - **Frontend**: Next.js 16 (App Router) with React, TypeScript, Tailwind CSS v4
 - **Backend**: FastAPI (Python) with SQLAlchemy ORM and Alembic migrations
-- **Database**: PostgreSQL (primary) or SQLite (local development) with pgvector extension
+- **Database**: PostgreSQL (production) or SQLite (local development). Embeddings are currently stored as JSON vectors and searched with cosine similarity in Python (see §7.2 — pgvector migration is planned, not yet implemented)
 - **AI**: OpenAI API (text-embedding-3-small, gpt-4o-mini) with rule-based fallbacks
 
 ### 1.2. Data Flow
@@ -19,10 +19,10 @@
 #### Backend Modules
 - `app/main.py` - FastAPI application entry point
 - `app/api/v1/` - API routes (auth, tickets, AI, knowledge, response)
-- `app/core/` - Core utilities (auth, config, vector store)
+- `app/core/` - Core utilities (auth, config, rate limiting)
 - `app/models.py` - SQLAlchemy database models
-- `app/services/` - Business logic (analytics, root cause)
-- `app/db/` - Database configuration and migrations
+- `app/services/` - Business logic (`analytics.py`, `ai_service.py` embeddings/search, `root_cause.py`)
+- `app/database.py` - Engine/session configuration (Alembic migrations live at repo-root `alembic/`)
 
 #### Frontend Modules
 - `app/page.tsx` - Landing page
@@ -82,9 +82,8 @@
 ### 2.2. Schema Design Decisions
 
 - **Workspace isolation**: All tables have `workspace_id` (or `owner_id`) for data isolation between businesses
-- **PostgreSQL pgvector**: Embedding vectors stored as `VECTOR(1536)` for semantic search
-- **SQLite compatibility**: Embeddings stored as JSON arrays for local development
-- **Soft deletion**: Tickets use `status` field instead of physical deletion
+- **Embeddings**: JSON arrays of 1536 floats on both SQLite and PostgreSQL today; cosine similarity is computed in Python over the workspace's chunks (fine at demo scale). A `VECTOR(1536)` pgvector migration is planned (§8).
+- **Deletion**: Tickets/documents are hard-deleted via `DELETE` endpoints (no soft-delete flag)
 - **Timestamps**: All tables have `created_at` and `updated_at` for audit trails
 
 ### 2.3. Migration Strategy
@@ -107,12 +106,17 @@
 - `POST /api/v1/auth/login` - JWT token generation
 - `GET /api/v1/tickets` - List tickets with filters
 - `POST /api/v1/tickets` - Create ticket
-- `GET /api/v1/ai/classify` - AI ticket classification
-- `POST /api/v1/ai/prioritize/{id}` - Priority calculation
-- `POST /api/v1/ai/respond/{id}` - AI response generation
-- `POST /api/v1/ai/response/complete` - Human approval workflow
+- `POST /api/v1/ai/classify` - AI ticket classification (JSON body `{"ticket_id": N}`)
+- `POST /api/v1/ai/priority/{id}` - Priority calculation
+- `POST /api/v1/ai/respond/{id}` - AI response generation (persisted draft)
+- `POST /api/v1/ai/response/{response_id}/edit` + `/action` - Edit, then approve/reject/send
+- `GET /api/v1/ai/response/{ticket_id}/history` - Draft history
 - `POST /api/v1/knowledge/upload` - Document upload
 - `POST /api/v1/knowledge/search` - Semantic search
+- `GET /api/v1/analytics/*` - Workspace analytics incl. `/root-cause`
+- `GET/PATCH/DELETE /api/v1/team`, `GET/PATCH /api/v1/users/me`, `GET /api/v1/activity/*`
+
+All endpoints except register/login require a Bearer JWT (including analytics/activity). Ticket list responses carry `X-Total-Count`.
 
 ## 3.3. Error Handling
 - 400 - Bad request (validation errors)
@@ -125,9 +129,11 @@
 - 503 - AI service unavailable (fallback to rules)
 
 ## 3.4. Rate Limiting
-- AI endpoints: 10 requests/minute per user
-- General API: 60 requests/minute per user
-- Upload endpoints: 5 requests/minute per user
+Implemented with SlowAPI (`app/core/rate_limit.py`, keyed by client IP):
+- AI endpoints (classify/priority/respond): 10 requests/minute
+- Knowledge upload: 5 requests/minute
+- Other endpoints: no per-route limit today (planned)
+Set `RATE_LIMIT_ENABLED=false` to disable (the test suite does).
 
 ## 5. Security Design
 
@@ -167,7 +173,7 @@
 - Framework: Next.js 16 with App Router
 - Build: `npm run build`
 - Output: Server-side rendering with static optimization
-- Environment variables: OPENAI_API_KEY, SECRET_KEY, DATABASE_URL
+- Environment variables: only `NEXT_PUBLIC_API_URL` (public, baked at build time). Secrets such as `OPENAI_API_KEY`/`SECRET_KEY` must never be exposed to the frontend.
 - Domain: Vercel-provided URL or custom domain
 
 ### 6.2. Backend (Render)
@@ -203,7 +209,7 @@
 - **Choice**: Retrieval-Augmented Generation with chunking
 - **Reason**: Grounded responses, citations, handles missing knowledge
 - **Chunking**: 500-char chunks with 50-char overlap
-- **Similarity**: Cosine similarity with 0.3 threshold
+- **Similarity**: cosine over JSON embeddings with a low vector floor (`MIN_SIMILARITY`, default 0.05) plus keyword-overlap supplement (≥0.2 of query terms); RAG keeps chunks scoring ≥0.1 (see `app/services/ai_service.py`)
 
 ### 7.4. Human Approval Workflow
 - **Choice**: Always require agent approval before response sending
@@ -219,6 +225,7 @@
 
 ## 8. Future Improvements
 
+- pgvector: `VECTOR(1536)` column + ANN index queries replacing in-Python cosine scans
 - Multi-language support
 - Advanced analytics with time-series database
 - Custom model fine-tuning

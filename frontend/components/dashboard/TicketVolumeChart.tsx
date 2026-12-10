@@ -37,6 +37,19 @@ export function TicketVolumeChart({ data, loading }: TicketVolumeChartProps) {
     );
   }
 
+  if (data.length === 0) {
+    return (
+      <Card>
+        <CardHeader><CardTitle>Ticket Volume (Last 30 Days)</CardTitle></CardHeader>
+        <CardContent>
+          <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
+            No ticket activity in this period yet.
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
   const chartData = data.map((d) => ({
     date: new Date(d.date).toLocaleDateString("en-US", { month: "short", day: "numeric" }),
     total: d.total,

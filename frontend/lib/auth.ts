@@ -25,10 +25,16 @@ export function getStoredToken(): string | null {
 
 export function storeToken(token: string): void {
   window.sessionStorage.setItem(TOKEN_KEY, token);
+  // Mirror cookie so Next proxy/middleware can gate protected routes.
+  // The backend JWT (Bearer header) remains the real security boundary.
+  document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=1800; SameSite=Lax`;
 }
 
 export function clearToken(): void {
-  window.sessionStorage.removeItem(TOKEN_KEY);
+  if (typeof window !== "undefined") {
+    window.sessionStorage.removeItem(TOKEN_KEY);
+    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax`;
+  }
 }
 
 export function getAuthHeaders(): HeadersInit {

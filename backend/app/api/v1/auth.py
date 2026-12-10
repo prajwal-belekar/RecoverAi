@@ -62,11 +62,23 @@ def register(user_data: UserCreate, db: Session = Depends(get_db)):
 @router.post("/login", response_model=Token)
 def login(user_data: LoginSchema, db: Session = Depends(get_db)):
     db_user = db.query(User).filter(User.email == user_data.email).first()
-    if not db_user or not auth_utils.verify_password(user_data.password, db_user.password_hash):
+    if not db_user or not db_user.is_active or not auth_utils.verify_password(user_data.password, db_user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
 
-    access_token = auth_utils.create_access_token(data={"sub": user_data.email})
+    access_token = auth_utils.create_access_token(data={"sub": user_data.email, "uid": db_user.id})
     return {"access_token": access_token, "token_type": "bearer"}
+
+
+@router.get("/workspaces", response_model=list[WorkspaceResponse])
+def list_workspaces(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List workspaces the current user owns or belongs to."""
+    workspaces = db.query(Workspace).filter(
+        (Workspace.owner_id == current_user.id) | (Workspace.id == current_user.workspace_id)
+    ).all()
+    return workspaces
 
 
 @router.post("/workspaces", response_model=WorkspaceResponse, status_code=status.HTTP_201_CREATED)

@@ -83,11 +83,7 @@ export interface AIAssistedStats {
 }
 
 export async function getAIAssistedStats(): Promise<AIAssistedStats> {
-  try {
-    return await api.get<AIAssistedStats>("/analytics/ai-assisted");
-  } catch {
-    return { ai_assisted_count: 0, total_tickets: 0, percentage: 0 };
-  }
+  return api.get<AIAssistedStats>("/analytics/ai-assisted");
 }
 
 export interface ResolutionTrend {
@@ -97,11 +93,7 @@ export interface ResolutionTrend {
 }
 
 export async function getResolutionTrends(days = 30): Promise<ResolutionTrend[]> {
-  try {
-    return await api.get<ResolutionTrend[]>(`/analytics/resolution-trends?days=${days}`);
-  } catch {
-    return [];
-  }
+  return api.get<ResolutionTrend[]>(`/analytics/resolution-trends?days=${days}`);
 }
 
 export interface AIPerformanceData {
@@ -114,16 +106,5 @@ export interface AIPerformanceData {
 }
 
 export async function getAIPerformanceData(): Promise<AIPerformanceData> {
-  try {
-    return await api.get<AIPerformanceData>("/analytics/ai-performance");
-  } catch {
-    return {
-      aiClassifiedTickets: 0,
-      totalTickets: 0,
-      aiAssistedResponses: 0,
-      humanApprovalRate: 0,
-      aiResponseAcceptanceRate: 0,
-      avgConfidence: 0,
-    };
-  }
+  return api.get<AIPerformanceData>("/analytics/ai-performance");
 }

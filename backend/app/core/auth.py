@@ -10,7 +10,10 @@ from app.database import get_db
 from app.models import User
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-SECRET_KEY = os.getenv("SECRET_KEY", "test-secret-key-should-be-changed-in-production")
+_DEFAULT_SECRET = "test-secret-key-should-be-changed-in-production"
+SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_SECRET)
+if os.getenv("ENVIRONMENT", "").lower() == "production" and SECRET_KEY == _DEFAULT_SECRET:
+    raise RuntimeError("SECRET_KEY environment variable must be set in production")
 ALGORITHM = "HS256"
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -36,12 +39,17 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         email: str = payload.get("sub")
-        if email is None:
+        uid = payload.get("uid")
+        if email is None and uid is None:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
-    
-    user = db.query(User).filter(User.email == email).first()
-    if user is None:
+
+    # Prefer stable uid claim so email changes don't orphan existing tokens.
+    if uid is not None:
+        user = db.query(User).filter(User.id == uid).first()
+    else:
+        user = db.query(User).filter(User.email == email).first()
+    if user is None or not user.is_active:
         raise credentials_exception
     return user

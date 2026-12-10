@@ -76,8 +76,47 @@ export async function apiUpload<T>(
   return response.json();
 }
 
+/** GET that also surfaces the X-Total-Count pagination header (ticket list). */
+export async function apiGetPage<T>(path: string): Promise<{ items: T[]; total: number }> {
+  const token = getStoredToken();
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "GET",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (response.status === 401) {
+    clearToken();
+    if (typeof window !== "undefined") window.location.href = "/auth/login";
+    throw new Error("Authentication expired. Please log in again.");
+  }
+  if (!response.ok) throw new Error(await getApiError(response));
+  const items = (await response.json()) as T[];
+  const total = Number(response.headers.get("X-Total-Count") ?? items.length);
+  return { items, total };
+}
+
+/** PATCH with query params and no JSON body (e.g. /team/{id}?is_active=false). */
+export async function apiPatchQuery<T>(path: string): Promise<T> {
+  const token = getStoredToken();
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    method: "PATCH",
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+  });
+  if (response.status === 401) {
+    clearToken();
+    if (typeof window !== "undefined") window.location.href = "/auth/login";
+    throw new Error("Authentication expired. Please log in again.");
+  }
+  if (!response.ok) throw new Error(await getApiError(response));
+  return response.json() as Promise<T>;
+}
+
 export const api = {
+  patchQuery: apiPatchQuery,
   get: <T>(path: string) => apiRequest<T>(path, { method: "GET" }),
+  getPage: apiGetPage,
   post: <T>(path: string, data: unknown) => apiRequest<T>(path, { method: "POST", body: JSON.stringify(data) }),
   patch: <T>(path: string, data: unknown) => apiRequest<T>(path, { method: "PATCH", body: JSON.stringify(data) }),
   delete: <T>(path: string) => apiRequest<T>(path, { method: "DELETE" }),

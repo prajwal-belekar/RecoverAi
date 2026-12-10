@@ -3,7 +3,7 @@ ResolveAI User Profile & Settings API Router
 """
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr
 from typing import Optional
 from ...database import get_db
 from ...models import User
@@ -26,9 +26,7 @@ class UserResponse(BaseModel):
     role: str
     is_active: bool
     workspace_id: Optional[int] = None
-
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 @router.get("/me", response_model=UserResponse)
 def get_current_user_profile(current_user: User = Depends(get_current_user)):

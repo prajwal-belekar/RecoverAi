@@ -10,14 +10,15 @@ interface BreadcrumbItem {
 }
 
 const routeLabels: Record<string, string> = {
-  dashboard: "Overview",
-  "tickets/inbox": "Inbox",
-  tickets: "All Tickets",
-  "ai-insights": "AI Insights",
-  "knowledge-base": "Knowledge Base",
-  analytics: "Analytics",
-  team: "Team",
-  settings: "Settings",
+  "/dashboard": "Overview",
+  "/tickets/inbox": "Inbox",
+  "/tickets": "Tickets",
+  "/ai-insights": "AI Insights",
+  "/knowledge-base": "Knowledge Base",
+  "/analytics": "Analytics",
+  "/team": "Team",
+  "/settings": "Settings",
+  "/onboarding": "Get Started",
 };
 
 export function Breadcrumb({ className, items }: { className?: string; items?: BreadcrumbItem[] }) {
@@ -59,7 +60,9 @@ function generateBreadcrumbs(pathname: string): BreadcrumbItem[] {
   let currentPath = "";
   for (const segment of segments) {
     currentPath += `/${segment}`;
-    const label = routeLabels[currentPath] || segment.charAt(0).toUpperCase() + segment.slice(1);
+    const label =
+      routeLabels[currentPath] ||
+      (/^\d+$/.test(segment) ? `Ticket #${segment}` : segment.charAt(0).toUpperCase() + segment.slice(1).replace(/-/g, " "));
     const isLast = segment === segments[segments.length - 1];
     breadcrumbs.push({
       label,

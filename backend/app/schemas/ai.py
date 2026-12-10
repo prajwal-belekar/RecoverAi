@@ -33,9 +33,8 @@ class SuggestedResponse(BaseModel):
     response_id: Optional[int] = None
 
 
-class ResponseApproval(BaseModel):
-    approved: bool
-    agent_comments: Optional[str] = None
+class ClassifyRequest(BaseModel):
+    ticket_id: int
 
 
 class ResponseEdit(BaseModel):

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useToast } from "@/components/ui/Toast";
 import { authApi, api } from "@/lib/api";
+import { storeToken, clearToken } from "@/lib/auth";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 import { Skeleton } from "@/components/ui/Skeleton";
@@ -22,11 +23,12 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { toast } = useToast();
-  const redirect = searchParams.get("redirect") || "/dashboard";
+  const rawRedirect = searchParams.get("redirect");
+  const redirect =
+    rawRedirect && rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : "/dashboard";
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [rememberMe, setRememberMe] = useState(false);
   const [emailError, setEmailError] = useState("");
   const [passwordError, setPasswordError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -70,23 +72,21 @@ function LoginForm() {
     setIsSubmitting(true);
 
     try {
-      await authApi.login(email, password);
-      
-      // Fetch user profile to get workspace context
-      try {
-        const profile = await api.get<UserProfile>("/users/me");
-        if (!profile.workspace_id) {
-          toast({ title: "No workspace", description: "Please create a workspace first", variant: "warning" });
-          router.replace("/auth/register");
-          return;
-        }
-      } catch (profileError) {
-        console.error("Failed to fetch user profile:", profileError);
+      const token = await authApi.login(email, password);
+      storeToken(token.access_token);
+
+      // Fetch user profile to get workspace context (validates the token we just stored)
+      const profile = await api.get<UserProfile>("/users/me");
+      if (!profile.workspace_id) {
+        toast({ title: "No workspace yet", description: "Let's create your workspace first.", variant: "warning" });
+        router.replace("/onboarding");
+        return;
       }
-      
+
       toast({ title: "Welcome back!", variant: "success" });
       router.replace(redirect);
     } catch (error) {
+      clearToken();
       const message = error instanceof Error ? error.message : "Login failed. Please try again.";
       toast({ title: "Login failed", description: message, variant: "danger" });
     } finally {
@@ -151,24 +151,12 @@ function LoginForm() {
             />
           </div>
 
-          <div className="flex items-center justify-between">
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={rememberMe}
-                onChange={(e) => setRememberMe(e.target.checked)}
-                className="h-4 w-4 rounded border-border bg-input text-primary focus:ring-primary focus:ring-offset-background"
-                disabled={isSubmitting}
-              />
-              <span className="text-sm text-muted-foreground">Remember me</span>
-            </label>
-            <Link
-              href="/auth/forgot-password"
-              className="text-sm font-medium text-primary hover:text-primary-hover transition-colors"
-            >
-              Forgot password?
-            </Link>
-          </div>
+          <p className="text-right text-sm text-muted-foreground">
+            Forgot your password?{" "}
+            <a href="mailto:support@resolveai.com" className="font-medium text-primary hover:text-primary-hover transition-colors">
+              Contact support
+            </a>
+          </p>
 
           <Button
             type="submit"

@@ -13,30 +13,30 @@ const PRESET_RANGES: { label: string; days: number }[] = [
   { label: "Last 90 days", days: 90 },
 ];
 
+function presetRange(days: number): { from: Date; to: Date } {
+  const to = new Date();
+  const from = new Date();
+  from.setDate(to.getDate() - days);
+  return { from, to };
+}
+
 export function DateRangeFilter({ onChange }: { onChange: (range: { from: Date | undefined; to: Date | undefined }) => void }) {
   const [isOpen, setIsOpen] = useState(false);
   const [selectedPreset, setSelectedPreset] = useState<string>("30");
   const [customFrom, setCustomFrom] = useState<string>("");
   const [customTo, setCustomTo] = useState<string>("");
 
-  // Initialize preset on mount
+  // Seed the custom inputs from the default preset on mount (deferred: new Date()
+  // during render/prerender is rejected by Next 16 cache-components).
+  // Parents are NOT notified here — onChange fires only on user interaction,
+  // which avoids the historical double-fetch on page load.
   useEffect(() => {
-    const preset = PRESET_RANGES.find((p) => p.days.toString() === selectedPreset);
-    if (!preset) return;
-
-    const to = new Date();
-    const from = new Date();
-    from.setDate(to.getDate() - preset.days);
-
-    const fromStr = format(from, "yyyy-MM-dd");
-    const toStr = format(to, "yyyy-MM-dd");
-
+    const { from, to } = presetRange(30);
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setCustomFrom(fromStr);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setCustomTo(toStr);
-    onChange({ from: new Date(fromStr), to: new Date(toStr) });
-  }, [selectedPreset, onChange]);
+    setCustomFrom(format(from, "yyyy-MM-dd"));
+    setCustomTo(format(to, "yyyy-MM-dd"));
+  }, []);
+
 
   const handlePresetChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
     const preset = event.target.value;

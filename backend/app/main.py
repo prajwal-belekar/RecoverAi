@@ -4,20 +4,19 @@ ResolveAI Main Application Entry Point
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import text
 from .api.v1 import router as api_v1_router
 from .database import engine, Base
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
+from .core.rate_limit import limiter
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 Base.metadata.create_all(bind=engine)
 
-# Rate limiter
-limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=["100/minute", "1000/hour"]
-)
 app = FastAPI(
     title="ResolveAI API",
     description="AI-Powered Customer Support & Issue Resolution Platform",
@@ -34,8 +33,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=allow_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(api_v1_router, prefix="/api/v1")
@@ -50,4 +49,10 @@ def read_root():
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy", "service": "ResolveAI API"}
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        return {"status": "healthy", "service": "ResolveAI API", "database": "ok"}
+    except Exception as e:
+        logger.error("Health check database failure: %s", e)
+        return JSONResponse(status_code=503, content={"status": "unhealthy", "service": "ResolveAI API", "database": "error"})

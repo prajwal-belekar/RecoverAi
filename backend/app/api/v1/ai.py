@@ -5,12 +5,14 @@ import os
 import json
 import logging
 from typing import List, Optional
+from datetime import datetime, timezone
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from app.core.rate_limit import rate_limit
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import Ticket, AIClassification, AIPriority, KnowledgeBase, KnowledgeChunk, AIResponse, User
-from app.schemas.ai import TicketClassification, TicketPriority, SuggestedResponse, ResponseApproval, Citation, ResponseEdit, ResponseAction
+from app.schemas.ai import TicketClassification, TicketPriority, SuggestedResponse, Citation, ResponseEdit, ResponseAction, ClassifyRequest
 from app.core.config import is_ai_available, get_fallback_mode
 from app.core.auth import get_current_user
 import openai
@@ -45,6 +47,27 @@ PRIORITY_RULES = {
 }
 
 
+def _chat_json(prompt: str, max_tokens: int = 500) -> dict:
+    """Chat completion forced to JSON via response_format (structured output), parsed defensively."""
+    kwargs = dict(
+        model=os.getenv("AI_MODEL", "gpt-4o-mini"),
+        messages=[{"role": "user", "content": prompt}],
+        temperature=float(os.getenv("AI_TEMPERATURE", "0.0")),
+        max_tokens=max_tokens,
+    )
+    try:
+        response = client.chat.completions.create(response_format={"type": "json_object"}, **kwargs)
+    except TypeError:
+        response = client.chat.completions.create(**kwargs)
+    content = (response.choices[0].message.content or "").strip()
+    if content.startswith("```"):
+        lines = content.split("\n")
+        content = "\n".join(lines[1:]) if len(lines) > 1 else ""
+        if content.endswith("```"):
+            content = content[:-3]
+    return json.loads(content)
+
+
 # --- LLM Classification ---
 def classify_with_llm(ticket_title: str, ticket_description: str) -> dict:
     if not client:
@@ -63,19 +86,7 @@ Ticket description: {description}
 
 Return ONLY valid JSON with these fields, no prose or explanation."""
     try:
-        response = client.chat.completions.create(
-            model=os.getenv("AI_MODEL", "gpt-4o-mini"),
-            messages=[{"role": "user", "content": prompt.format(title=ticket_title, description=ticket_description)}],
-            temperature=float(os.getenv("AI_TEMPERATURE", "0.0")),
-            max_tokens=500,
-        )
-        content = response.choices[0].message.content.strip()
-        if content.startswith("```"):
-            lines = content.split("\n")
-            content = "\n".join(lines[1:]) if len(lines) > 1 else ""
-            if content.endswith("```"):
-                content = content[:-3]
-        result = json.loads(content)
+        result = _chat_json(prompt.format(title=ticket_title, description=ticket_description), max_tokens=500)
         required = ["category", "urgency", "sentiment", "department", "suggested_action", "confidence"]
         for field in required:
             if field not in result:
@@ -107,152 +118,8 @@ def classify_with_rules(text_lower: str) -> dict:
     return result
 
 
-# --- Vector Search for RAG ---
-def generate_embedding(text: str) -> List[float]:
-    """Generate embedding using OpenAI or hash-based fallback"""
-    try:
-        api_key = os.getenv("OPENAI_API_KEY")
-        if api_key and api_key != "CHANGE_ME_IN_PRODUCTION_USE_ENV_VAR":
-            response = openai.Embedding.create(
-                model="text-embedding-3-small",
-                input=text
-            )
-            embedding = response.data[0].embedding
-            while len(embedding) < 1536:
-                embedding.append(0.0)
-            embedding = embedding[:1536]
-            norm = sum(x**2 for x in embedding) ** 0.5
-            if norm > 0:
-                embedding = [x / norm for x in embedding]
-            logger.debug("Generated OpenAI embedding for text (len=%d)", len(text))
-            return embedding
-    except Exception as e:
-        logger.warning("OpenAI embedding failed, falling back to hash-based: %s", str(e))
-        pass
-
-    import hashlib
-    hash_obj = hashlib.sha256(text.encode('utf-8'))
-    embedding = np.frombuffer(hash_obj.digest(), dtype=np.float32)
-    while len(embedding) < 1536:
-        embedding = np.append(embedding, np.zeros(1536 - len(embedding)))
-    embedding = embedding[:1536]
-    norm = sum(x**2 for x in embedding) ** 0.5
-    if norm > 0:
-        embedding = [x / norm for x in embedding]
-    logger.info("Using hash-based fallback embedding for text (len=%d)", len(text))
-    # Convert numpy array to list for JSON serialization
-    return [float(x) for x in embedding]
-
-
-def cosine_similarity(a: List[float], b: List[float]) -> float:
-    a = np.array(a)
-    b = np.array(b)
-    dot = np.dot(a, b)
-    norm_a = np.linalg.norm(a)
-    norm_b = np.linalg.norm(b)
-    if norm_a == 0 or norm_b == 0:
-        return 0.0
-    return float(dot / (norm_a * norm_b))
-
-
-# Common stop words to filter out
-STOP_WORDS = {
-    'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from',
-    'has', 'he', 'in', 'is', 'it', 'its', 'of', 'on', 'that', 'the',
-    'to', 'was', 'were', 'will', 'with', 'how', 'do', 'i', 'my', 'me',
-    'you', 'your', 'we', 'our', 'us', 'what', 'when', 'where', 'who',
-    'why', 'can', 'could', 'would', 'should', 'may', 'might', 'must',
-    'this', 'that', 'these', 'those', 'am', 'is', 'are', 'was', 'were',
-    'been', 'being', 'have', 'has', 'had', 'having', 'do', 'does', 'did',
-    'doing', 'but', 'if', 'or', 'because', 'as', 'until', 'while', 'of',
-    'at', 'by', 'for', 'with', 'about', 'against', 'between', 'into',
-    'through', 'during', 'before', 'after', 'above', 'below', 'to',
-    'from', 'up', 'down', 'in', 'out', 'on', 'off', 'over', 'under',
-    'again', 'further', 'then', 'once', 'here', 'there', 'when', 'where',
-    'why', 'how', 'all', 'each', 'few', 'more', 'most', 'other', 'some',
-    'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so', 'than',
-    'too', 'very', 's', 't', 'can', 'will', 'just', 'don', 'should',
-    'now', 'd', 'll', 'm', 'o', 're', 've', 'y', 'ain', 'aren', 'couldn',
-    'didn', 'doesn', 'hadn', 'hasn', 'haven', 'isn', 'ma', 'mightn',
-    'mustn', 'needn', 'shan', 'shouldn', 'wasn', 'weren', 'won', 'wouldn'
-}
-
-
-def keyword_search(query: str, workspace_id: int, db: Session) -> List[dict]:
-    """Keyword-based search through knowledge base chunks as fallback"""
-    results = []
-    chunks = db.query(KnowledgeChunk).join(KnowledgeBase).filter(
-        KnowledgeBase.workspace_id == workspace_id
-    ).all()
-
-    # Filter out stop words from query
-    query_words = {w for w in query.lower().split() if w not in STOP_WORDS and len(w) > 2}
-    if not query_words:
-        return []
-
-    for chunk in chunks:
-        chunk_lower = chunk.content.lower()
-        # Count matching words
-        matches = sum(1 for word in query_words if word in chunk_lower)
-        if matches > 0:
-            kb = chunk.knowledge_base
-            # Score based on fraction of query words matched
-            similarity = matches / len(query_words)
-            # Only include if similarity is meaningful
-            if similarity >= 0.2:
-                results.append({
-                    "similarity": similarity,
-                    "title": kb.title,
-                    "knowledge_base_id": kb.id,
-                    "chunk_id": chunk.id,
-                    "chunk_index": chunk.chunk_index,
-                    "content": chunk.content,
-                    "source_type": kb.source_type,
-                })
-    results.sort(key=lambda x: x["similarity"], reverse=True)
-    return results[:5]
-
-
-def search_knowledge_base(query: str, workspace_id: int, db: Session, top_k: int = 5, min_similarity: float = 0.3) -> List[dict]:
-    """Search knowledge base for relevant chunks with keyword fallback"""
-    query_embedding = generate_embedding(query)
-
-    chunks = db.query(KnowledgeChunk).join(KnowledgeBase).filter(
-        KnowledgeBase.workspace_id == workspace_id
-    ).all()
-
-    if not chunks:
-        return []
-
-    # Vector search with lower threshold for mock embeddings
-    effective_threshold = min(min_similarity, 0.05)
-    vector_results = []
-    for chunk in chunks:
-        similarity = cosine_similarity(query_embedding, chunk.embedding)
-        if similarity >= effective_threshold:
-            kb = chunk.knowledge_base
-            vector_results.append({
-                "knowledge_base_id": kb.id,
-                "chunk_id": chunk.id,
-                "chunk_index": chunk.chunk_index,
-                "title": kb.title,
-                "content": chunk.content,
-                "similarity": similarity,
-            })
-
-    # Keyword search as supplement
-    keyword_results = keyword_search(query, workspace_id, db)
-
-    # Combine and deduplicate by chunk_id
-    seen_ids = set()
-    combined = []
-    for r in vector_results + keyword_results:
-        if r["chunk_id"] not in seen_ids:
-            seen_ids.add(r["chunk_id"])
-            combined.append(r)
-
-    combined.sort(key=lambda x: x["similarity"], reverse=True)
-    return combined[:top_k]
+# --- Vector Search for RAG (delegated to services.ai_service) ---
+from app.services.ai_service import generate_embedding, cosine_similarity, keyword_search, search_knowledge_base  # noqa: E402,F401
 
 
 # --- RAG Response Generation ---
@@ -456,12 +323,37 @@ Customer Support Team"""
 router = APIRouter()
 
 
+def _get_ws_ticket(db: Session, ticket_id: int, current_user: User) -> Ticket:
+    ticket = db.query(Ticket).filter(
+        Ticket.id == ticket_id, Ticket.workspace_id == current_user.workspace_id
+    ).first()
+    if not ticket:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    return ticket
+
+
+def _latest_classification(db: Session, ticket_id: int) -> Optional[AIClassification]:
+    return db.query(AIClassification).filter(
+        AIClassification.ticket_id == ticket_id
+    ).order_by(AIClassification.created_at.desc()).first()
+
+
 # --- API Endpoints ---
 @router.post("/classify", response_model=TicketClassification)
-def classify_ticket(ticket_id: int, db: Session = Depends(get_db)):
-    db_ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    if not db_ticket:
-        raise HTTPException(status_code=404, detail="Ticket not found")
+@rate_limit("10/minute")
+def classify_ticket(
+    request: Request,
+    payload: Optional[ClassifyRequest] = None,
+    ticket_id: Optional[int] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    # Canonical: JSON body {"ticket_id": N}. Query param kept for backward compat with existing tests/clients.
+    resolved_id = payload.ticket_id if payload else ticket_id
+    if resolved_id is None:
+        raise HTTPException(status_code=422, detail="ticket_id is required (JSON body or ?ticket_id=)")
+    ticket_id = resolved_id
+    db_ticket = _get_ws_ticket(db, ticket_id, current_user)
     text_lower = (db_ticket.title + " " + (db_ticket.description or "")).lower()
     if not get_fallback_mode():
         try:
@@ -479,7 +371,7 @@ def classify_ticket(ticket_id: int, db: Session = Depends(get_db)):
             db.commit()
             return ai_result
         except Exception as e:
-            print(f"AI classification failed, falling back to rules: {str(e)}")
+            logger.warning("AI classification failed, falling back to rules: %s", e)
     result = classify_with_rules(text_lower)
     classification = AIClassification(
         ticket_id=ticket_id,
@@ -496,13 +388,10 @@ def classify_ticket(ticket_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/priority/{ticket_id}", response_model=TicketPriority)
-def prioritize_ticket(ticket_id: int, db: Session = Depends(get_db)):
-    db_ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    if not db_ticket:
-        raise HTTPException(status_code=404, detail="Ticket not found")
-    classification = db.query(AIClassification).filter(
-        AIClassification.ticket_id == ticket_id
-    ).first()
+@rate_limit("10/minute")
+def prioritize_ticket(request: Request, ticket_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    db_ticket = _get_ws_ticket(db, ticket_id, current_user)
+    classification = _latest_classification(db, ticket_id)
     urgency = classification.urgency if classification else "medium"
     text_lower = (db_ticket.title + " " + (db_ticket.description or "")).lower()
     if not get_fallback_mode() and classification and client:
@@ -526,19 +415,7 @@ Return ONLY valid JSON with these fields."""
                 title=db_ticket.title,
                 description=db_ticket.description or ""
             )
-            response = client.chat.completions.create(
-                model=os.getenv("AI_MODEL", "gpt-4o-mini"),
-                messages=[{"role": "user", "content": priority_prompt_formatted}],
-                temperature=float(os.getenv("AI_TEMPERATURE", "0.0")),
-                max_tokens=300,
-            )
-            content = response.choices[0].message.content.strip()
-            if content.startswith("```"):
-                lines = content.split("\n")
-                content = "\n".join(lines[1:]) if len(lines) > 1 else ""
-                if content.endswith("```"):
-                    content = content[:-3]
-            priority_result = json.loads(content)
+            priority_result = _chat_json(priority_prompt_formatted, max_tokens=300)
             if "priority_level" not in priority_result or "score" not in priority_result or "rationale" not in priority_result:
                 raise ValueError("Missing priority fields")
             if priority_result["priority_level"] not in ["Low", "Medium", "High", "Critical"]:
@@ -561,7 +438,7 @@ Return ONLY valid JSON with these fields."""
             db.commit()
             return {"priority_level": priority_result["priority_level"], "score": priority_result["score"], "rationale": priority_result["rationale"]}
         except Exception as e:
-            print(f"AI priority failed, using rule-based: {str(e)}")
+            logger.warning("AI priority failed, using rule-based: %s", e)
     if urgency == "critical":
         priority_level = "Critical"; score = 95; rationale = "Critical business impact with urgent customer sentiment and escalation indicators. Automated detection of payment/technical failures takes precedence."
     elif urgency == "high":
@@ -581,18 +458,16 @@ Return ONLY valid JSON with these fields."""
 
 
 @router.post("/respond/{ticket_id}", response_model=SuggestedResponse)
+@rate_limit("10/minute")
 def get_suggested_response(
+    request: Request,
     ticket_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    db_ticket = db.query(Ticket).filter(Ticket.id == ticket_id).first()
-    if not db_ticket:
-        raise HTTPException(status_code=404, detail="Ticket not found")
+    db_ticket = _get_ws_ticket(db, ticket_id, current_user)
 
-    classification = db.query(AIClassification).filter(
-        AIClassification.ticket_id == ticket_id
-    ).first()
+    classification = _latest_classification(db, ticket_id)
 
     # Search knowledge base for relevant chunks
     query = f"{db_ticket.title} {db_ticket.description or ''}"

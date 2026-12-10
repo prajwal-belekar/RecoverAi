@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional, List, Dict, Any
 
 class KnowledgeBaseCreate(BaseModel):
@@ -13,9 +13,7 @@ class KnowledgeBaseResponse(BaseModel):
     source_type: str
     created_at: str
     chunk_count: int = 0
-
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class KnowledgeSearchRequest(BaseModel):

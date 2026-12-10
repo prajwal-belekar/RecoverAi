@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { SVGProps } from "react";
 import { Tooltip } from "@/components/ui/Tooltip";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { getStoredToken } from "@/lib/auth";
+import { api } from "@/lib/api";
 
 interface SidebarProps {
   className?: string;
@@ -25,7 +25,6 @@ interface NavItem {
 const navigation: NavItem[] = [
   { name: "Overview", href: "/dashboard", icon: OverviewIcon },
   { name: "Inbox", href: "/tickets/inbox", icon: InboxIcon },
-  { name: "All Tickets", href: "/tickets", icon: TicketsIcon },
   { name: "AI Insights", href: "/ai-insights", icon: InsightsIcon },
   { name: "Knowledge Base", href: "/knowledge-base", icon: KnowledgeIcon },
   { name: "Analytics", href: "/analytics", icon: AnalyticsIcon },
@@ -199,11 +198,30 @@ function NavSection({
   );
 }
 
+interface WorkspaceOption { id: number; name: string; subdomain: string }
+
 function WorkspaceSelector({ isCollapsed }: { isCollapsed: boolean }) {
-  const workspaces = [
-    { id: "1", name: "Acme Corp", subdomain: "acme" },
-    { id: "2", name: "Globex Inc", subdomain: "globex" },
-  ];
+  const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
+  const [activeId, setActiveId] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [ws, me] = await Promise.all([
+          api.get<WorkspaceOption[]>("/auth/workspaces"),
+          api.get<{ workspace_id: number | null }>("/users/me"),
+        ]);
+        if (!cancelled) {
+          setWorkspaces(ws);
+          setActiveId(me.workspace_id ?? ws[0]?.id ?? null);
+        }
+      } catch {
+        /* workspace selector stays hidden on failure */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   if (isCollapsed) {
     return (
@@ -226,11 +244,14 @@ function WorkspaceSelector({ isCollapsed }: { isCollapsed: boolean }) {
       </label>
       <select
         id="workspace-select"
-        value={workspaces[0].id}
-        onChange={(e) => console.log("Switch workspace:", e.target.value)}
-        className="w-full h-9 rounded-lg border border-border bg-input px-3 py-1 text-sm focus-ring cursor-pointer"
-        aria-label="Select workspace"
+        value={activeId ?? ""}
+        disabled={workspaces.length <= 1}
+        onChange={(e) => setActiveId(Number(e.target.value))}
+        className="w-full h-9 rounded-lg border border-border bg-input px-3 py-1 text-sm focus-ring cursor-pointer disabled:opacity-70"
+        aria-label="Current workspace"
+        title={workspaces.length <= 1 ? "Your current workspace" : "Your current workspace"}
       >
+        {workspaces.length === 0 && <option value="">Loading workspace…</option>}
         {workspaces.map((ws) => (
           <option key={ws.id} value={ws.id}>
             {ws.name}
@@ -247,17 +268,10 @@ function UserProfile({ isCollapsed }: { isCollapsed: boolean }) {
   useEffect(() => {
     const fetchUser = async () => {
       try {
-        const response = await fetch("/api/v1/users/me", {
-          headers: {
-            Authorization: `Bearer ${getStoredToken()}`,
-          },
-        });
-        if (response.ok) {
-          const data = await response.json();
-          setUser({ name: data.name, email: data.email, role: data.role });
-        }
-      } catch (error) {
-        console.error("Failed to fetch user:", error);
+        const data = await api.get<{ name: string; email: string; role: string }>("/users/me");
+        setUser({ name: data.name, email: data.email, role: data.role });
+      } catch {
+        setUser({ name: "Signed in", email: "", role: "" });
       }
     };
     fetchUser();
@@ -321,17 +335,6 @@ function InboxIcon(props: SVGProps<SVGSVGElement>) {
   );
 }
 
-function TicketsIcon(props: SVGProps<SVGSVGElement>) {
-  return (
-    <svg {...props} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <polyline points="14 2 14 8 20 8" />
-      <line x1="16" y1="13" x2="8" y2="13" />
-      <line x1="16" y1="17" x2="8" y2="17" />
-      <polyline points="10 9 9 9 8 9" />
-    </svg>
-  );
-}
 
 function InsightsIcon(props: SVGProps<SVGSVGElement>) {
   return (

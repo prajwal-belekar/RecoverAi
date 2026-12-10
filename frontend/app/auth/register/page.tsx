@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { useToast } from "@/components/ui/Toast";
 import { authApi } from "@/lib/api";
+import { storeToken } from "@/lib/auth";
 import { Input } from "@/components/ui/Input";
 import { Button } from "@/components/ui/Button";
 
@@ -155,6 +156,8 @@ export default function RegisterPage() {
         workspaceName.trim(),
         workspaceSubdomain.trim().toLowerCase()
       );
+      const token = await authApi.login(email, password);
+      storeToken(token.access_token);
       toast({ title: "Account created!", description: "Welcome to ResolveAI", variant: "success" });
       router.replace("/dashboard");
     } catch (error) {

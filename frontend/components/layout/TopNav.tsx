@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { UserMenu } from "@/components/ui/Dropdown";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
 import { clearToken } from "@/lib/auth";
+import { api } from "@/lib/api";
 import { useRouter } from "next/navigation";
 
 interface Notification {
@@ -23,18 +24,11 @@ interface TopNavProps {
   onMenuClick?: () => void;
 }
 
-const notifications = [
-  { id: "1", title: "New ticket assigned", message: "Ticket #1234 assigned to you", time: "2m ago", read: false, type: "ticket" },
-  { id: "2", title: "AI response approved", message: "Response for Ticket #1235 approved", time: "15m ago", read: false, type: "approval" },
-  { id: "3", title: "Document processed", message: "Payment Guide v2 indexed successfully", time: "1h ago", read: true, type: "document" },
-];
-
 const helpItems = [
-  { label: "Documentation", href: "https://docs.resolveai.com", icon: DocIcon },
-  { label: "Keyboard Shortcuts", href: "#", icon: ShortcutIcon },
-  { label: "Send Feedback", href: "#", icon: FeedbackIcon },
   { label: "Contact Support", href: "mailto:support@resolveai.com", icon: SupportIcon },
 ];
+
+interface SearchResult { id: string; type: "ticket" | "doc"; title: string; subtitle: string; href: string }
 
 export function TopNav({ className, onMenuClick }: TopNavProps) {
   const router = useRouter();
@@ -43,32 +37,67 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
   const [showHelp, setShowHelp] = useState(false);
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [userName, setUserName] = useState("Account");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const notificationsRef = useRef<HTMLDivElement>(null);
   const helpRef = useRef<HTMLDivElement>(null);
 
-  // Fetch notifications from backend
+  // Recent workspace activity (real data via the API client) + current user name
   useEffect(() => {
-    const fetchNotifications = async () => {
-      try {
-        const response = await fetch("/api/v1/activity/recent?limit=5");
-        if (response.ok) {
-          const data = await response.json();
-          setNotifications(data.map((item: { id: string; type: string; message: string; timestamp: string }) => ({
-            id: item.id,
-            title: item.type === "classification" ? "AI Classification" : "New Activity",
-            message: item.message,
-            time: formatRelativeTime(item.timestamp),
-            read: true,
-            type: item.type,
-          })));
-        }
-      } catch (error) {
-        console.error("Failed to fetch notifications:", error);
+    api.get<Array<{ id: string; type: string; message: string; timestamp: string }>>("/activity/recent?limit=8")
+      .then((data) => setNotifications(data.map((item) => ({
+        id: item.id,
+        title: item.type === "classification" ? "AI Classification" : "Activity",
+        message: item.message,
+        time: formatRelativeTime(item.timestamp),
+        read: true,
+        type: item.type,
+      }))))
+      .catch(() => setNotifications([]));
+    api.get<{ name: string }>("/users/me").then((u) => setUserName(u.name)).catch(() => {});
+  }, []);
+
+  // ⌘K / Ctrl+K focuses global search
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
       }
     };
-    fetchNotifications();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, []);
+
+  // Live search: tickets + knowledge base (debounced)
+  useEffect(() => {
+    const q = searchQuery.trim();
+    if (q.length < 2) return;
+    const t = setTimeout(async () => {
+      const [ticketsRes, kbRes] = await Promise.allSettled([
+        api.getPage<{ id: number; title: string; priority: string; status: string }>(
+          `/tickets?search=${encodeURIComponent(q)}&limit=5`),
+        api.post<{ results: Array<{ title: string; snippet?: string; content?: string }> }>(
+          "/knowledge/search", { query: q, top_k: 3 }),
+      ]);
+      const out: SearchResult[] = [];
+      if (ticketsRes.status === "fulfilled") {
+        for (const t of ticketsRes.value.items) {
+          out.push({ id: `t${t.id}`, type: "ticket", title: t.title, subtitle: `Ticket #${t.id} • ${t.priority} • ${t.status}`, href: `/tickets/${t.id}` });
+        }
+      }
+      if (kbRes.status === "fulfilled") {
+        kbRes.value.results.forEach((r, i) => {
+          out.push({ id: `d${i}`, type: "doc", title: r.title, subtitle: (r.snippet || r.content || "").slice(0, 80), href: "/knowledge-base" });
+        });
+      }
+      setSearchResults(out);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [searchQuery]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -104,13 +133,6 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  // Mock search results
-  const searchResults = searchQuery.length > 1 ? [
-    { id: "1", type: "ticket", title: "Payment failure on checkout", subtitle: "Ticket #1234 \u2022 High Priority", href: "/tickets/1234" },
-    { id: "2", type: "ticket", title: "Login issue with SSO", subtitle: "Ticket #1235 \u2022 Medium Priority", href: "/tickets/1235" },
-    { id: "3", type: "customer", title: "Jane Smith", subtitle: "Customer \u2022 jane@example.com", href: "/customers/jane-smith" },
-  ] : [];
-
   return (
     <header className={cn("sticky top-0 z-30 h-16 border-b border-border bg-card/95 backdrop-blur supports-[backdrop-filter]:bg-card/80", className)}>
       <div className="flex h-full items-center justify-between px-4 gap-4">
@@ -142,6 +164,7 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
                   <path d="M21 21l-4.35-4.35" />
                 </svg>
                 <input
+                  ref={searchInputRef}
                   type="search"
                   value={searchQuery}
                   onChange={(e) => {
@@ -177,7 +200,7 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
             </form>
 
             {/* Search Results Dropdown */}
-            {showSearchResults && searchResults.length > 0 && (
+            {showSearchResults && searchQuery.trim().length >= 2 && searchResults.length > 0 && (
               <div id="search-results" className="absolute top-full left-0 right-0 mt-2 w-full rounded-lg bg-card border border-border shadow-lg overflow-hidden z-50 animate-in">
                 <div className="px-3 py-2 text-xs font-medium text-muted-foreground uppercase tracking-wider border-b border-border">
                   Results
@@ -256,9 +279,9 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
             {showNotifications && (
               <div className="absolute right-0 mt-2 w-80 rounded-lg bg-card border border-border shadow-lg overflow-hidden z-50 animate-in">
                 <div className="flex items-center justify-between p-3 border-b border-border">
-                  <h3 className="font-semibold">Notifications</h3>
+                  <h3 className="font-semibold">Recent activity</h3>
                   <Button variant="ghost" size="sm" onClick={() => setShowNotifications(false)}>
-                    Mark all read
+                    Close
                   </Button>
                 </div>
                 <div className="max-h-96 overflow-y-auto">
@@ -307,7 +330,7 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
                     </button>
                   ))}
                   {notifications.length === 0 && (
-                    <div className="p-6 text-center text-sm text-muted-foreground">No notifications</div>
+                    <div className="p-6 text-center text-sm text-muted-foreground">No recent activity</div>
                   )}
                 </div>
               </div>
@@ -352,7 +375,7 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
 
           {/* User Menu */}
           <UserMenu
-            name="John Doe"
+            name={userName}
             onProfileClick={() => router.push("/settings")}
             onSettingsClick={() => router.push("/settings")}
             onLogoutClick={handleLogout}
@@ -364,33 +387,8 @@ export function TopNav({ className, onMenuClick }: TopNavProps) {
 }
 
 // Helper Icons
-function DocIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <polyline points="14 2 14 8 20 8" />
-      <line x1="16" y1="13" x2="8" y2="13" />
-      <line x1="16" y1="17" x2="8" y2="17" />
-    </svg>
-  );
-}
 
-function ShortcutIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <rect x="2" y="4" width="20" height="16" rx="2" />
-      <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h8M8 16h8" />
-    </svg>
-  );
-}
 
-function FeedbackIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-      <path d="M8 12h.01M12 12h.01M16 12h.01M21 12c0 4.418-4.03 8-9 8a9.863 9.863 0 0 1-4.255-.949L3 20l1.395-3.72C3.514 15.042 3 13.574 3 12c0-4.418 4.03-8 9-8s9 3.582 9 8z" />
-    </svg>
-  );
-}
 
 function SupportIcon({ className }: { className?: string }) {
   return (

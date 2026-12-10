@@ -38,10 +38,10 @@ The platform transforms customer support from a manual, time-consuming process i
 - Citations to source documents
 - Indicates when sufficient information is unavailable
 
-### F. Root Cause Analysis
-- Identifies recurring customer complaints and patterns
-- Distinguishes between observed patterns and AI-generated hypotheses
-- Generates recommended corrective actions
+### F. Root Cause Analysis (`GET /api/v1/analytics/root-cause`)
+- Identifies recurring customer complaints and patterns from real classification data
+- Distinguishes observed patterns (`observed_pattern`) from AI-generated hypotheses (`ai_hypothesis`, labeled, with its source model/template)
+- Generates recommended corrective actions (template fallback when no LLM is configured)
 
 ### G. Business Analytics Dashboard
 - Total, open, and resolved tickets
@@ -49,8 +49,8 @@ The platform transforms customer support from a manual, time-consuming process i
 - Ticket distribution by category
 - Customer sentiment trends
 - Recurring customer problems
-- Estimated support hours saved
-- All analytics calculated from actual application data
+- CSV export of the dashboard/analytics reports
+- All analytics calculated from actual application data, scoped to the caller's workspace (authentication required)
 
 ## Technology Stack
 
@@ -59,7 +59,7 @@ The platform transforms customer support from a manual, time-consuming process i
 
 ### Backend
 - Python, FastAPI, SQLAlchemy, Alembic migrations
-- PostgreSQL with pgvector extension
+- PostgreSQL in production / SQLite for local dev. Embeddings are stored as JSON vectors and searched with cosine similarity in Python (`app/services/ai_service.py`); a pgvector migration is on the roadmap (see `ARCHITECTURE.md`)
 
 ### AI Integration
 - OpenAI API for classification and response generation
@@ -67,9 +67,8 @@ The platform transforms customer support from a manual, time-consuming process i
 - Retrieval-Augmented Generation (RAG)
 
 ### Deployment
-- Vercel (frontend)
-- Render (backend)
-- Managed PostgreSQL database
+- Docker Compose (frontend + backend + PostgreSQL) — see `docker-compose.yml`
+- Or Vercel (frontend) + Render (backend) + managed PostgreSQL
 
 ## Quick Start
 
@@ -105,10 +104,18 @@ npm run dev
 - `DELETE /api/v1/tickets/{id}` - Delete ticket
 
 ### AI
-- `POST /api/v1/ai/classify` - Classify ticket text
-- `POST /api/v1/ai/prioritize/{ticket_id}` - Calculate priority
-- `POST /api/v1/ai/respond/{ticket_id}` - Get AI suggested response
-- `POST /api/v1/ai/response/complete` - Approve/reject response
+- `POST /api/v1/ai/classify` - Classify a ticket (JSON body `{"ticket_id": N}`; `?ticket_id=` also accepted)
+- `POST /api/v1/ai/priority/{ticket_id}` - Calculate priority
+- `POST /api/v1/ai/respond/{ticket_id}` - Generate AI suggested response (persisted, requires approval)
+- `POST /api/v1/ai/response/{response_id}/edit` - Edit a generated draft
+- `POST /api/v1/ai/response/{response_id}/action` - Approve / reject / send (`{"action": "approve"|"reject"|"send"}`)
+- `GET /api/v1/ai/response/{ticket_id}/history` - Response history for a ticket
+- `POST /api/v1/tickets/{ticket_id}/updates` - Post a timeline message / reply
+- `GET /api/v1/tickets/pending-approvals` - AI drafts awaiting approval
+- `GET /api/v1/analytics/*` - Workspace-scoped analytics (totals, categories, priorities, sentiment, trends, AI performance, root-cause)
+- `GET/PATCH /api/v1/team`, `/api/v1/users/me`, `/api/v1/activity/*` - Team, profile, timeline
+
+All endpoints except register/login require a Bearer JWT. Ticket listing returns `X-Total-Count` for pagination.
 
 ### Knowledge Base
 - `POST /api/v1/knowledge/upload` - Upload document
@@ -120,7 +127,7 @@ npm run dev
 ┌────────────────────┐      ┌────────────────────┐
 │   Frontend (Vercel)│      │   Backend (Render) │
 │   Next.js + React  │↔ API ↔│  FastAPI + SQLAlchemy│
-│   Tailwind CSS     │      │  PostgreSQL + pgvector│
+│   Tailwind CSS     │      │  PostgreSQL / SQLite │
 └────────────────────┘      └────────────────────┘
            │                          ▲
            ▼                          │
@@ -137,6 +144,16 @@ See `AI_DECISIONS.md` for detailed explanations of AI design choices, including:
 - Keyword-based fallback for embeddings
 - Human-in-the-loop for response approval
 - Gradient degradation vs. sudden failure
+
+## Tests & CI
+
+```bash
+cd backend && python -m pytest tests/ -q   # 50 tests; isolated temp DB via tests/conftest.py
+cd frontend && npm run lint && npm run typecheck && npm run build
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs the same gates on every push/PR.
+With Docker: `docker compose up --build` (set `NEXT_PUBLIC_API_URL` at build time).
 
 ## License
 

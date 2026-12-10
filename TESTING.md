@@ -20,6 +20,13 @@ python -m pytest tests/ -v
 #### Test Files
 - `test_auth.py` - Authentication flow (register, login)
 - `test_tickets.py` - Ticket CRUD, AI classification/priority
+- `test_knowledge_retrieval.py` - KB upload/search/workspace isolation
+- `test_citations.py` - Citation validity, no-context fallback
+- `test_approval_tracking.py` - Approval lifecycle, analytics from real records
+- `test_ai_quality.py` - End-to-end AI pipeline
+- `test_ai_evals.py` - Labeled-eval fixtures (classification accuracy gate ≥0.75), citation ground truth, root-cause contract, analytics-auth regression
+
+50 tests total. `tests/conftest.py` runs before any app import: it redirects `DATABASE_URL` to a throwaway temp SQLite file, forces `USE_MOCK_AI=true`, unsets `OPENAI_API_KEY`, and disables rate limiting — so the suite is deterministic and never touches a developer database. Individual tests still clean tables via their own helpers.
 
 ### Running Tests
 
@@ -36,9 +43,9 @@ python -m pytest tests/test_tickets.py::test_create_ticket -v
 
 ### Test Isolation
 Each test function cleans the database before running to ensure isolation:
-- Database tables are dropped and recreated before each test
-- No shared state between tests
-- Unique data per test
+- `conftest.py` binds the app to an isolated temp-file SQLite DB (never the dev `resolveai.db`)
+- Tables are emptied by each suite's `clean_db()` helper before its tests
+- Mock-AI + rate-limit-off keep runs deterministic and under the per-minute limits
 
 ### Adding New Tests
 1. Create a new file in `tests/` directory
@@ -58,24 +65,19 @@ def test_something():
     assert response.json()['field'] == 'expected_value'
 ```
 
-## Frontend Tests (Playwright)
+## Frontend Tests
 
-### Location
-Playwright tests are planned for future implementation.
+There is no Playwright/E2E suite yet. The enforced frontend gates (locally and in CI) are:
 
-### How to Run (when implemented)
 ```bash
 cd frontend
-npx playwright test
+npm run lint        # eslint — must have 0 errors
+npm run typecheck   # tsc --noEmit
+npm run build       # next build (also prerenders every route)
 ```
 
-### Test Coverage (Planned)
-- Registration and login flow
-- Dashboard loading and data fetching
-- Ticket creation and updates
-- AI response generation and approval
-- Knowledge base uploads
-- Navigation and error states
+Planned Playwright coverage: registration/login flow, dashboard loading, ticket
+creation + AI approval, knowledge-base upload, navigation and error states.
 
 ## Quality Gates
 
@@ -90,10 +92,10 @@ npx playwright test
 - Embedding generation caching
 
 ### Security
-- Authentication tested for all endpoints
-- Workspace isolation verified
-- Input validation tested
-- Rate limiting tested
+- Cross-workspace guards tested on AI response actions/history and KB isolation
+- Unauthenticated analytics rejection tested (`test_ai_evals.py`)
+- Ticket PATCH validates status/priority enums and assignee workspace membership
+- Rate limiting is implemented on AI/upload endpoints but disabled under test (see conftest); a dedicated 429 test is still TODO
 
 ## Compliance
 

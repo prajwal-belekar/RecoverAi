@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr
 from typing import Optional
 
 class UserCreate(BaseModel):
@@ -16,10 +16,10 @@ class UserResponse(BaseModel):
     id: int
     email: EmailStr
     name: str
+    role: str = "agent"
+    is_active: bool = True
     workspace_id: Optional[int] = None
-
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class Token(BaseModel):
     access_token: str
