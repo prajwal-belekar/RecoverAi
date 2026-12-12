@@ -70,23 +70,118 @@ The platform transforms customer support from a manual, time-consuming process i
 - Docker Compose (frontend + backend + PostgreSQL) — see `docker-compose.yml`
 - Or Vercel (frontend) + Render (backend) + managed PostgreSQL
 
-## Quick Start
+## Running the Project
 
-### Backend
+### Prerequisites
+
+- **Python 3.11+** — for the backend
+- **Node.js 20+ and npm** — for the frontend
+- **Docker + Docker Compose** — only if you use Option 2 below
+- **PostgreSQL 15** — optional locally. Without it, the backend defaults to
+  SQLite (`DATABASE_URL` unset → `sqlite:///./resolveai.db`,
+  see `backend/app/database.py`), and tables are created automatically on
+  startup (`Base.metadata.create_all` in `backend/app/main.py`).
+
+### Option 1: Run Locally (Recommended for Development)
+
+Run the backend and the frontend in **two separate terminals**.
+
+#### 1. Configure environment variables (optional)
+
+```bash
+cp .env.example .env   # Windows PowerShell: Copy-Item .env.example .env
+```
+
+Edit `.env` and set at least:
+
+```dotenv
+SECRET_KEY=<generate one: python -c "import secrets; print(secrets.token_urlsafe(64))">
+OPENAI_API_KEY=<your OpenAI key, or leave blank to use the rule-based fallback>
+USE_MOCK_AI=true        # set true if you have no OpenAI key
+DATABASE_URL=sqlite:///./resolveai.db   # local dev; remove for PostgreSQL
+```
+
+> The backend reads variables via `os.getenv` and does not load `.env`
+> automatically, so pass it to Uvicorn with `--env-file` as shown below
+> (or export the variables in your shell).
+
+#### 2. Start the backend — Terminal 1
+
 ```bash
 cd backend
+python -m venv venv
+# macOS/Linux:  source venv/bin/activate
+# Windows (PowerShell):  .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000 --env-file ../.env
+```
+
+Without a `.env`, the last command is just:
+
+```bash
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
 When the current directory is `backend`, `uvicorn main:app --reload` is also
 supported through the compatibility entry point in `backend/main.py`.
 
-### Frontend
+> Using PostgreSQL instead of SQLite? Run the migrations from the repo root
+> before starting the backend: `alembic upgrade head`
+> (Docker does this automatically — see `Dockerfile`.)
+
+#### 3. Start the frontend — Terminal 2
+
 ```bash
 cd frontend
 npm install
 npm run dev
+```
+
+The frontend talks to `http://localhost:8000/api/v1` by default. To point it
+at a different backend, create `frontend/.env.local` with:
+
+```dotenv
+NEXT_PUBLIC_API_URL=http://localhost:8000/api/v1
+```
+
+### Option 2: Run with Docker Compose
+
+Requires a configured `.env` at the repo root (Step 1 above; for Docker, set
+`DATABASE_URL=postgresql://user:password@db:5432/resolveai` so the API
+container reaches the `db` service):
+
+```bash
+docker compose up --build api db   # backend on :8000, PostgreSQL on :5432
+docker compose down                # stop everything
+```
+
+> The `frontend` service in `docker-compose.yml` expects a
+> `frontend/Dockerfile`, which does not exist yet — run the frontend locally
+> with `npm run dev` (Step 3 above) for now.
+
+### Verify It's Running
+
+| Service          | URL                                      |
+|------------------|------------------------------------------|
+| Frontend         | http://localhost:3000                    |
+| Backend          | http://localhost:8000                    |
+| Health check     | http://localhost:8000/health             |
+| API docs (Swagger) | http://localhost:8000/docs             |
+
+### Production Builds
+
+```bash
+# Frontend production build
+cd frontend && npm run build && npm run start   # serves on :3000
+
+# Backend production server (as used by the Dockerfile)
+cd backend && gunicorn -w 4 -k uvicorn.workers.UvicornWorker app.main:app --bind 0.0.0.0:8000
+```
+
+### Run the Tests
+
+```bash
+cd backend && python -m pytest tests/ -v
 ```
 
 ## API Endpoints
