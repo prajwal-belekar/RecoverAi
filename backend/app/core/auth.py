@@ -12,8 +12,12 @@ from app.models import User
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 _DEFAULT_SECRET = "test-secret-key-should-be-changed-in-production"
 SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_SECRET)
-if os.getenv("ENVIRONMENT", "").lower() == "production" and SECRET_KEY == _DEFAULT_SECRET:
-    raise RuntimeError("SECRET_KEY environment variable must be set in production")
+if os.getenv("ENVIRONMENT", "").lower() == "production" and (
+    not SECRET_KEY or len(SECRET_KEY) < 32 or SECRET_KEY == _DEFAULT_SECRET
+):
+    raise RuntimeError(
+        "SECRET_KEY environment variable must be set (>=32 chars) in production"
+    )
 ALGORITHM = "HS256"
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")

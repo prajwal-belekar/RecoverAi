@@ -1,0 +1,70 @@
+# ResolveAI — Render Blueprint (free tier, Singapore, fallback AI mode)
+#
+# Deploy: Render Dashboard -> New -> Blueprint -> connect this repo -> Apply.
+# Creates: PostgreSQL + API (Docker) + Web frontend (Docker).
+#
+# IMPORTANT — service URLs are derived from the service names below:
+#   API:  https://resolveai-support-api.onrender.com
+#   Web:  https://resolveai-support-web.onrender.com
+# If Render assigns a different subdomain (e.g. the name was taken), update
+# the two hardcoded values marked below BOTH here and in the Render Dashboard
+# (API: ALLOWED_ORIGINS; Web: NEXT_PUBLIC_API_URL), then redeploy the web
+# service with "Clear build cache & deploy" (the URL is baked into the
+# frontend JS bundle at build time) and restart the API service.
+#
+# Free-tier notes:
+# - Web services spin down after ~15 min idle (slow first load after wake).
+# - The free PostgreSQL instance expires 30 days after creation — upgrade
+#   the database plan or export a pg_dump before that date.
+# - No OPENAI_API_KEY / ANTHROPIC_API_KEY is set and USE_MOCK_AI=true, so the
+#   app runs entirely on rule-based classification + hash embeddings.
+
+services:
+  - type: web
+    name: resolveai-support-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: resolveai-db
+          property: connectionString
+      - key: SECRET_KEY
+        generateValue: true
+      - key: ENVIRONMENT
+        value: production
+      - key: USE_MOCK_AI
+        value: "true"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      # Keep in sync with the web service URL (see header comment).
+      - key: ALLOWED_ORIGINS
+        value: https://resolveai-support-web.onrender.com
+      - key: WEB_CONCURRENCY
+        value: "2"
+
+  - type: web
+    name: resolveai-support-web
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./frontend/Dockerfile
+    dockerContext: ./frontend
+    healthCheckPath: /
+    envVars:
+      # For Docker services Render translates env vars into build args, so
+      # this reaches the frontend Dockerfile's NEXT_PUBLIC_API_URL ARG and is
+      # baked into the bundle at build time. Keep in sync with the API URL.
+      - key: NEXT_PUBLIC_API_URL
+        value: https://resolveai-support-api.onrender.com/api/v1
+
+databases:
+  - name: resolveai-db
+    databaseName: resolveai
+    user: resolveai
+    plan: free
+    region: singapore

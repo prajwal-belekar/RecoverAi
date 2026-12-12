@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from .api.v1 import router as api_v1_router
-from .database import engine, Base
+from .database import DATABASE_URL, engine, Base
 from .core.rate_limit import limiter
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -15,7 +15,11 @@ import os
 
 logger = logging.getLogger(__name__)
 
-Base.metadata.create_all(bind=engine)
+# Schema is managed by Alembic in production (Docker CMD runs
+# `alembic upgrade head` before gunicorn). Only auto-create tables for
+# local SQLite dev/test, or when explicitly opted in.
+if "sqlite" in DATABASE_URL or os.getenv("CREATE_ALL_ON_STARTUP", "").lower() == "true":
+    Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
     title="ResolveAI API",
